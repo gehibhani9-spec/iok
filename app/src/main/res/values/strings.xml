@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">HoloAI</string>
+    <string name="accessibility_service_label">HoloAI Phone Controller</string>
+    <string name="accessibility_service_description">Allows HoloAI to read on-screen UI elements and perform taps, swipes, typing, and navigation when you ask it to control your phone.</string>
+</resources>
