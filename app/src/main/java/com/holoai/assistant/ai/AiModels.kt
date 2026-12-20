@@ -11,22 +11,50 @@ enum class AiProvider(
     GEMINI(
         displayName = "Google Gemini",
         defaultModel = "gemini-2.5-flash",
-        defaultBaseUrl = "https://generativelanguage.googleapis.com"
+        defaultBaseUrl = "https://generativelanguage.googleapis.com",
+        suggestedModels = listOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+            "gemini-1.5-flash"
+        ),
+        signupHint = "Free key: aistudio.google.com/apikey"
     ),
     CLAUDE(
         displayName = "Anthropic Claude",
         defaultModel = "claude-sonnet-4-20250514",
-        defaultBaseUrl = "https://api.anthropic.com"
+        defaultBaseUrl = "https://api.anthropic.com",
+        suggestedModels = listOf(
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-20250219",
+            "claude-3-5-sonnet-20241022",
+            "claude-3-5-haiku-20241022"
+        ),
+        signupHint = "Key: console.anthropic.com"
     ),
     OPENAI(
         displayName = "OpenAI",
         defaultModel = "gpt-4o",
-        defaultBaseUrl = "https://api.openai.com/v1"
+        defaultBaseUrl = "https://api.openai.com/v1",
+        suggestedModels = listOf(
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3-mini"
+        ),
+        signupHint = "Key: platform.openai.com/api-keys"
     ),
     OPENROUTER(
         displayName = "OpenRouter",
         defaultModel = "anthropic/claude-sonnet-4",
-        defaultBaseUrl = "https://openrouter.ai/api/v1"
+        defaultBaseUrl = "https://openrouter.ai/api/v1",
+        suggestedModels = listOf(
+            "anthropic/claude-sonnet-4",
+            "google/gemini-2.5-flash",
+            "openai/gpt-4o"
+        ),
+        signupHint = "Key: openrouter.ai/keys"
     ),
 
     // ---- Additional providers. All speak the OpenAI-compatible chat API. ----
@@ -205,7 +233,9 @@ data class ChatMessage(
     val role: MessageRole,
     val content: String,
     val providerLabel: String = "",
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val isSystemNotice: Boolean = false,
+    val isError: Boolean = false
 )
 
 data class ToolCall(
@@ -219,22 +249,30 @@ data class SettingsConfig(
     val claudeKey: String = "",
     val openAiKey: String = "",
     val openRouterKey: String = "",
-    val modelOverride: String = "",
-    val customBaseUrl: String = "",
+    val modelsByProvider: Map<AiProvider, String> = emptyMap(),
+    val baseUrlsByProvider: Map<AiProvider, String> = emptyMap(),
     val systemPrompt: String = DEFAULT_AGENT_SYSTEM_PROMPT,
     val apiKeys: Map<String, String> = emptyMap()
 ) {
-    fun activeApiKey(): String = when (provider) {
+    fun apiKeyFor(target: AiProvider): String = when (target) {
         AiProvider.GEMINI -> geminiKey
         AiProvider.CLAUDE -> claudeKey
         AiProvider.OPENAI -> openAiKey
         AiProvider.OPENROUTER, AiProvider.OPENROUTER_FREE -> openRouterKey
-        else -> apiKeys[provider.name].orEmpty()
+        else -> apiKeys[target.name].orEmpty()
     }.trim()
 
-    fun activeModel(): String = modelOverride.trim().ifEmpty { provider.defaultModel }
+    fun activeApiKey(): String = apiKeyFor(provider)
 
-    fun activeBaseUrl(): String = customBaseUrl.trim().ifEmpty { provider.defaultBaseUrl }.trimEnd('/')
+    fun modelFor(target: AiProvider): String =
+        modelsByProvider[target]?.trim().orEmpty().ifEmpty { target.defaultModel }
+
+    fun activeModel(): String = modelFor(provider)
+
+    fun baseUrlFor(target: AiProvider): String =
+        baseUrlsByProvider[target]?.trim().orEmpty().ifEmpty { target.defaultBaseUrl }.trimEnd('/')
+
+    fun activeBaseUrl(): String = baseUrlFor(provider)
 }
 
 const val DEFAULT_AGENT_SYSTEM_PROMPT = """You are HoloAI, an advanced Android phone assistant and built-in browser agent.

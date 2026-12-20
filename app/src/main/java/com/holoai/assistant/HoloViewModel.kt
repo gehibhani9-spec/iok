@@ -3,6 +3,7 @@ package com.holoai.assistant
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.holoai.assistant.ai.AiProvider
 import com.holoai.assistant.ai.ChatMessage
 import com.holoai.assistant.ai.CloudAiClient
 import com.holoai.assistant.ai.HoloOrbState
@@ -37,7 +38,8 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 id = UUID.randomUUID().toString(),
                 role = MessageRole.ASSISTANT,
                 content = "HoloAI online. Drag my 3D hologram anytime, ask me anything, open the Built-in Browser, or enable Accessibility Control so I can navigate your whole phone.",
-                providerLabel = "System"
+                providerLabel = "System",
+                isSystemNotice = true
             )
         )
     )
@@ -45,6 +47,15 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _activeTab = MutableStateFlow(0)
     val activeTab: StateFlow<Int> = _activeTab.asStateFlow()
+
+    private val _fetchedModels = MutableStateFlow<Map<AiProvider, List<String>>>(emptyMap())
+    val fetchedModels: StateFlow<Map<AiProvider, List<String>>> = _fetchedModels.asStateFlow()
+
+    private val _settingsStatus = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val settingsStatus: StateFlow<Pair<Boolean, String>?> = _settingsStatus.asStateFlow()
+
+    private val _settingsBusy = MutableStateFlow(false)
+    val settingsBusy: StateFlow<Boolean> = _settingsBusy.asStateFlow()
 
     fun selectTab(index: Int) {
         _activeTab.value = index
@@ -55,13 +66,45 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
         settingsStore.save(updated)
     }
 
+    fun fetchModels(config: SettingsConfig) {
+        updateSettings(config)
+        viewModelScope.launch {
+            _settingsBusy.value = true
+            _settingsStatus.value = null
+            val res = aiClient.fetchAvailableModels(config)
+            _settingsBusy.value = false
+            res.onSuccess { list ->
+                _fetchedModels.value = _fetchedModels.value + (config.provider to list)
+                _settingsStatus.value = true to "Loaded ${list.size} models for ${config.provider.displayName}."
+            }.onFailure { err ->
+                _settingsStatus.value = false to (err.message ?: "Failed to fetch models.")
+            }
+        }
+    }
+
+    fun testConnection(config: SettingsConfig) {
+        updateSettings(config)
+        viewModelScope.launch {
+            _settingsBusy.value = true
+            _settingsStatus.value = null
+            val res = aiClient.testConnection(config)
+            _settingsBusy.value = false
+            res.onSuccess { msg ->
+                _settingsStatus.value = true to msg
+            }.onFailure { err ->
+                _settingsStatus.value = false to (err.message ?: "Connection test failed.")
+            }
+        }
+    }
+
     fun clearChat() {
         _messages.value = listOf(
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = MessageRole.ASSISTANT,
                 content = "Memory cleared. Ready for your next command.",
-                providerLabel = _settings.value.provider.displayName
+                providerLabel = _settings.value.provider.displayName,
+                isSystemNotice = true
             )
         )
     }
@@ -119,7 +162,7 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
 
             if (result.isFailure) {
                 val err = result.exceptionOrNull()?.message ?: "Unknown error"
-                updateMessageContent(assistantId, "Error: $err", streaming = false)
+                updateMessageContent(assistantId, "Error: $err", streaming = false, isError = true)
                 break
             }
 
@@ -157,9 +200,14 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
         _orbState.value = HoloOrbState.IDLE
     }
 
-    private fun updateMessageContent(id: String, text: String, streaming: Boolean) {
+    private fun updateMessageContent(
+        id: String,
+        text: String,
+        streaming: Boolean,
+        isError: Boolean = false
+    ) {
         _messages.value = _messages.value.map { msg ->
-            if (msg.id == id) msg.copy(content = text, isStreaming = streaming) else msg
+            if (msg.id == id) msg.copy(content = text, isStreaming = streaming, isError = isError) else msg
         }
     }
 

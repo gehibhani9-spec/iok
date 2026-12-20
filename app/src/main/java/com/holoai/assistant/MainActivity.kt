@@ -48,6 +48,9 @@ private fun HoloApp(viewModel: HoloViewModel) {
     val messages by viewModel.messages.collectAsState()
     val orbState by viewModel.orbState.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val fetchedModels by viewModel.fetchedModels.collectAsState()
+    val settingsStatus by viewModel.settingsStatus.collectAsState()
+    val settingsBusy by viewModel.settingsBusy.collectAsState()
 
     val tabs = listOf(
         "HoloAI" to Icons.Default.AutoAwesome,
@@ -100,7 +103,12 @@ private fun HoloApp(viewModel: HoloViewModel) {
                 2 -> PhoneControlScreen()
                 3 -> SettingsScreen(
                     config = settings,
-                    onSave = viewModel::updateSettings
+                    fetchedModels = fetchedModels,
+                    statusMessage = settingsStatus,
+                    isBusy = settingsBusy,
+                    onSave = viewModel::updateSettings,
+                    onFetchModels = viewModel::fetchModels,
+                    onTestConnection = viewModel::testConnection
                 )
             }
         }

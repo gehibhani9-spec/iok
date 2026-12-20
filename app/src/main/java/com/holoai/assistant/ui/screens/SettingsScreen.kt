@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -27,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -42,147 +46,245 @@ import com.holoai.assistant.ui.theme.HoloColors
 @Composable
 fun SettingsScreen(
     config: SettingsConfig,
-    onSave: (SettingsConfig) -> Unit
+    fetchedModels: Map<AiProvider, List<String>>,
+    statusMessage: Pair<Boolean, String>?,
+    isBusy: Boolean,
+    onSave: (SettingsConfig) -> Unit,
+    onFetchModels: (SettingsConfig) -> Unit,
+    onTestConnection: (SettingsConfig) -> Unit
 ) {
     var provider by remember(config) { mutableStateOf(config.provider) }
     var geminiKey by remember(config) { mutableStateOf(config.geminiKey) }
     var claudeKey by remember(config) { mutableStateOf(config.claudeKey) }
     var openAiKey by remember(config) { mutableStateOf(config.openAiKey) }
     var openRouterKey by remember(config) { mutableStateOf(config.openRouterKey) }
-    var modelOverride by remember(config) { mutableStateOf(config.modelOverride) }
-    var customBaseUrl by remember(config) { mutableStateOf(config.customBaseUrl) }
-    var systemPrompt by remember(config) { mutableStateOf(config.systemPrompt) }
     var extraKeys by remember(config) { mutableStateOf(config.apiKeys) }
-    var savedBanner by remember { mutableStateOf(false) }
+    var modelsMap by remember(config) { mutableStateOf(config.modelsByProvider) }
+    var baseUrlsMap by remember(config) { mutableStateOf(config.baseUrlsByProvider) }
+    var systemPrompt by remember(config) { mutableStateOf(config.systemPrompt) }
+    var localSavedNote by remember { mutableStateOf<String?>(null) }
+
+    fun buildConfig(targetProvider: AiProvider = provider): SettingsConfig = SettingsConfig(
+        provider = targetProvider,
+        geminiKey = geminiKey,
+        claudeKey = claudeKey,
+        openAiKey = openAiKey,
+        openRouterKey = openRouterKey,
+        modelsByProvider = modelsMap,
+        baseUrlsByProvider = baseUrlsMap,
+        systemPrompt = systemPrompt,
+        apiKeys = extraKeys
+    )
+
+    val currentModel = modelsMap[provider].orEmpty()
+    val currentBaseUrl = baseUrlsMap[provider].orEmpty()
+    val modelChips = (fetchedModels[provider].orEmpty() + provider.suggestedModels).distinct()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(HoloColors.DeepSpace)
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "CLOUD AI BRAIN SETTINGS",
-            color = HoloColors.HoloCyan,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            letterSpacing = 1.2.sp
-        )
-
-        Text("Active Provider", color = HoloColors.TextMuted, fontSize = 12.sp)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Sticky Action Header so changes are always 1 tap away
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(HoloColors.GlassSurface)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AiProvider.values().forEach { item ->
-                ProviderChip(item, provider) { provider = it; savedBanner = false }
-            }
-        }
-
-        if (provider.signupHint.isNotBlank()) {
-            Text(provider.signupHint, color = HoloColors.TextMuted, fontSize = 12.sp)
-        }
-        if (provider.usesExtraKey) {
-            SecretField(
-                label = "${provider.displayName} API Key" + if (provider.requiresKey) "" else " (optional)",
-                value = extraKeys[provider.name].orEmpty()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                extraKeys = extraKeys + (provider.name to it)
-                savedBanner = false
+                Text(
+                    text = "CLOUD AI BRAIN SETTINGS",
+                    color = HoloColors.HoloCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    letterSpacing = 1.2.sp
+                )
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = HoloColors.HoloCyan
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val c = buildConfig()
+                        onSave(c)
+                        localSavedNote = "Saved ${c.provider.displayName} (${c.activeModel()})"
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HoloColors.HoloCyan,
+                        contentColor = Color(0xFF040712)
+                    )
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        localSavedNote = null
+                        onFetchModels(buildConfig())
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Fetch Models", color = HoloColors.TextPrimary, fontSize = 12.sp)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        localSavedNote = null
+                        onTestConnection(buildConfig())
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Test", color = HoloColors.HoloEmerald, fontSize = 12.sp)
+                }
+            }
+
+            val banner = statusMessage ?: localSavedNote?.let { true to it }
+            if (banner != null) {
+                val (ok, msg) = banner
+                val tint = if (ok) HoloColors.HoloEmerald else HoloColors.HoloWarn
+                Text(
+                    text = msg,
+                    color = tint,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HoloColors.GlassCard)
+                        .border(1.dp, tint, RoundedCornerShape(8.dp))
+                        .padding(8.dp)
+                )
             }
         }
 
-        SecretField("Google Gemini API Key", geminiKey) { geminiKey = it; savedBanner = false }
-        SecretField("Anthropic Claude API Key", claudeKey) { claudeKey = it; savedBanner = false }
-        SecretField("OpenAI API Key", openAiKey) { openAiKey = it; savedBanner = false }
-        SecretField("OpenRouter API Key", openRouterKey) { openRouterKey = it; savedBanner = false }
-
-        PlainField(
-            label = "Model Override (default: ${provider.defaultModel})",
-            value = modelOverride,
-            onValueChange = { modelOverride = it; savedBanner = false }
-        )
-
-        if (provider.suggestedModels.isNotEmpty()) {
-            Text("Suggested models (tap to use)", color = HoloColors.TextMuted, fontSize = 12.sp)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Active Provider", color = HoloColors.TextMuted, fontSize = 12.sp)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                provider.suggestedModels.forEach { model ->
-                    FilterChip(
-                        selected = modelOverride.trim() == model,
-                        onClick = { modelOverride = model; savedBanner = false },
-                        label = { Text(model, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = HoloColors.HoloCyan,
-                            selectedLabelColor = Color(0xFF040712),
-                            containerColor = HoloColors.GlassCard,
-                            labelColor = HoloColors.TextPrimary
-                        )
-                    )
+                AiProvider.entries.forEach { item ->
+                    ProviderChip(item, provider) {
+                        provider = it
+                        onSave(buildConfig(it))
+                    }
                 }
             }
-        }
 
-        PlainField(
-            label = "Custom Base URL (default: ${provider.defaultBaseUrl})",
-            value = customBaseUrl,
-            onValueChange = { customBaseUrl = it; savedBanner = false }
-        )
+            if (provider.signupHint.isNotBlank()) {
+                Text(provider.signupHint, color = HoloColors.HoloCyan, fontSize = 12.sp)
+            }
 
-        OutlinedTextField(
-            value = systemPrompt,
-            onValueChange = { systemPrompt = it; savedBanner = false },
-            label = { Text("Agent System Prompt") },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(150.dp),
-            colors = holoFieldColors()
-        )
+            // Active Provider's API Key right at the top
+            when (provider) {
+                AiProvider.GEMINI -> SecretField("Google Gemini API Key", geminiKey) {
+                    geminiKey = it; localSavedNote = null
+                }
+                AiProvider.CLAUDE -> SecretField("Anthropic Claude API Key", claudeKey) {
+                    claudeKey = it; localSavedNote = null
+                }
+                AiProvider.OPENAI -> SecretField("OpenAI API Key", openAiKey) {
+                    openAiKey = it; localSavedNote = null
+                }
+                AiProvider.OPENROUTER, AiProvider.OPENROUTER_FREE ->
+                    SecretField("OpenRouter API Key", openRouterKey) {
+                        openRouterKey = it; localSavedNote = null
+                    }
+                else -> SecretField(
+                    label = "${provider.displayName} API Key" + if (provider.requiresKey) "" else " (optional)",
+                    value = extraKeys[provider.name].orEmpty()
+                ) {
+                    extraKeys = extraKeys + (provider.name to it)
+                    localSavedNote = null
+                }
+            }
 
-        Button(
-            onClick = {
-                onSave(
-                    SettingsConfig(
-                        provider = provider,
-                        geminiKey = geminiKey,
-                        claudeKey = claudeKey,
-                        openAiKey = openAiKey,
-                        openRouterKey = openRouterKey,
-                        modelOverride = modelOverride,
-                        customBaseUrl = customBaseUrl,
-                        systemPrompt = systemPrompt,
-                        apiKeys = extraKeys
-                    )
-                )
-                savedBanner = true
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = HoloColors.HoloCyan,
-                contentColor = Color(0xFF040712)
+            // Per-Provider Model Input + Clickable Presets / Fetched Models
+            PlainField(
+                label = "${provider.displayName} Model (default: ${provider.defaultModel})",
+                value = currentModel,
+                onValueChange = {
+                    modelsMap = modelsMap + (provider to it)
+                    localSavedNote = null
+                }
             )
-        ) {
-            Text("Save Configuration", fontWeight = FontWeight.Bold)
-        }
 
-        if (savedBanner) {
-            Text(
-                text = "Saved! Active: ${provider.displayName} (${modelOverride.ifBlank { provider.defaultModel }})",
-                color = HoloColors.HoloEmerald,
-                fontSize = 12.sp,
+            if (modelChips.isNotEmpty()) {
+                Text(
+                    text = "Tap a model to select (${if (fetchedModels[provider] != null) "live + presets" else "presets — tap Fetch Models for full list"}):",
+                    color = HoloColors.TextMuted,
+                    fontSize = 11.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val activeModelName = currentModel.trim().ifEmpty { provider.defaultModel }
+                    modelChips.forEach { modelId ->
+                        FilterChip(
+                            selected = activeModelName == modelId,
+                            onClick = {
+                                modelsMap = modelsMap + (provider to modelId)
+                                val updated = buildConfig()
+                                onSave(updated)
+                                localSavedNote = "Selected model: $modelId"
+                            },
+                            label = { Text(modelId, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = HoloColors.HoloViolet,
+                                selectedLabelColor = Color.White,
+                                containerColor = HoloColors.GlassCard,
+                                labelColor = HoloColors.TextPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            val basePlaceholder = provider.defaultBaseUrl.ifEmpty { "https://host/v1" }
+            PlainField(
+                label = "${provider.displayName} Base URL (default: $basePlaceholder)",
+                value = currentBaseUrl,
+                onValueChange = {
+                    baseUrlsMap = baseUrlsMap + (provider to it)
+                    localSavedNote = null
+                }
+            )
+
+            OutlinedTextField(
+                value = systemPrompt,
+                onValueChange = { systemPrompt = it; localSavedNote = null },
+                label = { Text("Agent System Prompt") },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(HoloColors.GlassCard)
-                    .border(1.dp, HoloColors.HoloEmerald, RoundedCornerShape(10.dp))
-                    .padding(10.dp)
+                    .height(140.dp),
+                colors = holoFieldColors()
             )
+            Spacer(modifier = Modifier.height(16.dp))
         }
-        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
@@ -195,7 +297,7 @@ private fun ProviderChip(
     FilterChip(
         selected = item == selected,
         onClick = { onSelect(item) },
-        label = { Text(item.displayName) },
+        label = { Text(item.displayName, fontSize = 12.sp) },
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = HoloColors.HoloCyan,
             selectedLabelColor = Color(0xFF040712),
