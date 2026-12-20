@@ -201,7 +201,11 @@ fun HoloChatScreen(
         return t.trim()
     }
 
-    fun startListening() {
+    // Single self-recursive listen entry point for both modes: wake=true listens
+    // for the "Jarvis" wake word, wake=false listens for one spoken command.
+    // (Separate mutually-calling local functions do not compile in Kotlin.)
+    fun listenSession(wake: Boolean) {
+        if (wake && !wakeMode) return
         if (orbState != HoloOrbState.IDLE || isSpeaking) return
         if (!voiceController.isRecognitionAvailable()) {
             voiceError = "Voice recognition isn't available on this phone (the Google app may be needed for speech recognition)."
@@ -211,128 +215,114 @@ fun HoloChatScreen(
             speakNextReply = false
             return
         }
-        voiceError = null
+        if (!wake) voiceError = null
         voiceController.listen(
             onResult = { spoken ->
                 isListening = false
                 val text = spoken.trim()
-                handsFree = false
-                when {
-                    isSleepPhrase(text.lowercase()) -> {
-                        wakeMode = false
-                        wakeAwaitingCommand = false
-                        speakNextReply = false
-                        voiceController.speak("Going to sleep", null)
-                    }
-                    text.isEmpty() -> {
-                        speakNextReply = false
-                        wakeAwaitingCommand = false
-                        voiceError = "Didn't hear anything. Tap the mic and try again."
-                        if (wakeMode) {
+                val lower = text.lowercase()
+                if (wake) {
+                    if (!wakeMode) return@listen
+                    when {
+                        isSleepPhrase(lower) -> {
+                            wakeMode = false
+                            wakeAwaitingCommand = false
+                            speakNextReply = false
+                            voiceController.speak("Going to sleep", null)
+                        }
+                        lower.contains("jarvis") -> {
+                            val command = wakeCommandRemainder(text)
+                            if (command.isNotBlank()) {
+                                // "Jarvis wake up <command>" in a single utterance.
+                                wakeAwaitingCommand = false
+                                handsFree = false
+                                speakNextReply = true
+                                onSend(command, emptyList())
+                            } else {
+                                // Wake word only: acknowledge, then listen for the command.
+                                wakeAwaitingCommand = true
+                                handsFree = true
+                                speakNextReply = true
+                                voiceController.speak("Yes?") {
+                                    if (wakeMode && orbState == HoloOrbState.IDLE) {
+                                        listenSession(false)
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            // Unrelated speech: keep silently waiting for the wake word.
                             scope.launch {
-                                delay(500)
-                                startWakeListening()
+                                delay(400)
+                                listenSession(true)
                             }
                         }
                     }
-                    else -> {
-                        wakeAwaitingCommand = false
-                        onSend(text, emptyList())
+                } else {
+                    handsFree = false
+                    when {
+                        isSleepPhrase(lower) -> {
+                            wakeMode = false
+                            wakeAwaitingCommand = false
+                            speakNextReply = false
+                            voiceController.speak("Going to sleep", null)
+                        }
+                        text.isEmpty() -> {
+                            speakNextReply = false
+                            wakeAwaitingCommand = false
+                            voiceError = "Didn't hear anything. Tap the mic and try again."
+                            if (wakeMode) {
+                                scope.launch {
+                                    delay(500)
+                                    listenSession(true)
+                                }
+                            }
+                        }
+                        else -> {
+                            wakeAwaitingCommand = false
+                            onSend(text, emptyList())
+                        }
                     }
                 }
             },
             onError = { code ->
                 isListening = false
-                handsFree = false
-                wakeAwaitingCommand = false
-                if (wakeMode && !isSpeaking) {
-                    speakNextReply = false
-                    scope.launch {
-                        delay(600)
-                        startWakeListening()
+                if (wake) {
+                    if (wakeMode && !isSpeaking) {
+                        scope.launch {
+                            delay(600)
+                            listenSession(true)
+                        }
                     }
                 } else {
+                    handsFree = false
+                    wakeAwaitingCommand = false
                     speakNextReply = false
-                    // Error codes 6 = speech timeout, 7 = no match heard.
-                    voiceError = if (code == 6 || code == 7) {
-                        "Didn't hear anything. Tap the mic and try again."
+                    if (wakeMode && !isSpeaking) {
+                        scope.launch {
+                            delay(600)
+                            listenSession(true)
+                        }
                     } else {
-                        "Voice listening stopped (error $code). Tap the mic to try again."
+                        // Error codes 6 = speech timeout, 7 = no match heard.
+                        voiceError = if (code == 6 || code == 7) {
+                            "Didn't hear anything. Tap the mic and try again."
+                        } else {
+                            "Voice listening stopped (error $code). Tap the mic to try again."
+                        }
                     }
                 }
             }
         )
     }
 
-    fun startWakeListening() {
-        if (!wakeMode || orbState != HoloOrbState.IDLE || isSpeaking) return
-        if (!voiceController.isRecognitionAvailable()) {
-            voiceError = "Voice recognition isn't available on this phone (the Google app may be needed for speech recognition)."
-            wakeMode = false
-            handsFree = false
-            speakNextReply = false
-            return
-        }
-        voiceController.listen(
-            onResult = { spoken ->
-                isListening = false
-                if (!wakeMode) return@listen
-                val text = spoken.trim()
-                val lower = text.lowercase()
-                when {
-                    isSleepPhrase(lower) -> {
-                        wakeMode = false
-                        wakeAwaitingCommand = false
-                        speakNextReply = false
-                        voiceController.speak("Going to sleep", null)
-                    }
-                    lower.contains("jarvis") -> {
-                        val command = wakeCommandRemainder(text)
-                        if (command.isNotBlank()) {
-                            // "Jarvis wake up <command>" in a single utterance.
-                            wakeAwaitingCommand = false
-                            handsFree = false
-                            speakNextReply = true
-                            onSend(command, emptyList())
-                        } else {
-                            // Wake word only: acknowledge, then listen for the command.
-                            wakeAwaitingCommand = true
-                            handsFree = true
-                            speakNextReply = true
-                            voiceController.speak("Yes?") {
-                                if (wakeMode && orbState == HoloOrbState.IDLE) {
-                                    startListening()
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        // Unrelated speech: keep silently waiting for the wake word.
-                        scope.launch {
-                            delay(400)
-                            startWakeListening()
-                        }
-                    }
-                }
-            },
-            onError = {
-                isListening = false
-                if (wakeMode && !isSpeaking) {
-                    scope.launch {
-                        delay(600)
-                        startWakeListening()
-                    }
-                }
-            }
-        )
-    }
 
     fun speakReply(raw: String) {
         val clean = cleanForSpeech(raw)
         if (clean.isBlank()) {
             speakNextReply = false
             handsFree = false
-            if (wakeMode) startWakeListening()
+            if (wakeMode) listenSession(true)
             return
         }
         voiceController.speak(clean) {
@@ -343,7 +333,7 @@ fun HoloChatScreen(
             speakNextReply = false
             handsFree = false
             if (wakeMode && orbState == HoloOrbState.IDLE) {
-                startWakeListening()
+                listenSession(true)
             }
         }
     }
@@ -357,7 +347,7 @@ fun HoloChatScreen(
         speakNextReply = true
         wakeMode = true
         wakeAwaitingCommand = false
-        startWakeListening()
+        listenSession(true)
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
