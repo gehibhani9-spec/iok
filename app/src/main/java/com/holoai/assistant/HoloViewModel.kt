@@ -366,6 +366,9 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 val ok = PhoneBridge.globalAction(act)
                 if (ok) "Performed global action '$act'." else "global_action failed: Accessibility disabled."
             }
+            "unlock_screen" -> {
+                PhoneBridge.tryUnlockScreen()
+            }
             "open_app" -> {
                 val app = args.optString("app", "")
                 val (_, msg) = PhoneBridge.openApp(ctx, app)

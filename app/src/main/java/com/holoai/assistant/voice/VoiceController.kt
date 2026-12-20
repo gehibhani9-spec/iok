@@ -58,7 +58,8 @@ class VoiceController(context: Context) {
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
-            restoreStreamsAfterListening()
+            // Do not restore volumes here: the recognizer's end beep plays around
+            // result delivery, after this callback. Restore on results/error.
             mainHandler.post { onListeningChanged?.invoke(false) }
         }
 
@@ -127,10 +128,14 @@ class VoiceController(context: Context) {
     private fun muteStreamsForListening() {
         val am = audioManager ?: return
         if (savedVolumes != null) return
+        // STREAM_MUSIC included: modern Google recognizer beeps on the media
+        // stream. Media is muted only while a listen session is active and is
+        // restored on result/error/stop, so TTS replies are never silenced.
         val streams = listOf(
             AudioManager.STREAM_SYSTEM,
             AudioManager.STREAM_NOTIFICATION,
-            AudioManager.STREAM_RING
+            AudioManager.STREAM_RING,
+            AudioManager.STREAM_MUSIC
         )
         savedVolumes = streams.associateWith { stream ->
             try {

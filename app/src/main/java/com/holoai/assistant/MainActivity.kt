@@ -3,6 +3,7 @@ package com.holoai.assistant
 import android.os.Bundle
 import android.os.Environment
 import android.util.Log
+import android.view.WindowManager
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -41,6 +42,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLogger()
         super.onCreate(savedInstanceState)
+        // Keep the screen on while HoloAI is in the foreground so it does not
+        // auto-lock mid-task/wake-word session. Released automatically when
+        // the app leaves the foreground (window flag).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             HoloTheme {
                 HoloApp(viewModel)

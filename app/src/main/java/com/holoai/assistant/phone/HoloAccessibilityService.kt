@@ -2,6 +2,7 @@ package com.holoai.assistant.phone
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
@@ -115,6 +117,11 @@ object PhoneBridge {
     fun globalAction(action: String): Boolean {
         val svc = serviceInstance ?: return false
         return svc.performNamedGlobalAction(action)
+    }
+
+    suspend fun tryUnlockScreen(): String {
+        val svc = serviceInstance ?: return "Accessibility service not enabled, so the screen cannot be unlocked by HoloAI."
+        return svc.trySwipeUnlock()
     }
 
     fun openApp(context: Context, appQuery: String): Pair<Boolean, String> {
@@ -399,6 +406,33 @@ class HoloAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
                 if (cont.isActive) cont.resume(null)
             }
+        }
+    }
+
+    /**
+     * Best-effort unlock for swipe-only (no credential) lock screens. Secure
+     * PIN/password/biometric locks cannot be bypassed by any app — reported honestly.
+     */
+    suspend fun trySwipeUnlock(): String {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km != null && !km.isKeyguardLocked) return "Screen is not locked."
+        val secure = km?.isDeviceSecure ?: false
+        if (secure) {
+            return "Device is locked with a PIN, password, pattern, or biometric. Android blocks apps from bypassing " +
+                "this lock screen, so voice commands cannot unlock it. Unlock the phone manually with your credential, then HoloAI can run."
+        }
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val ok = performSwipePoints(w * 0.5f, h * 0.85f, w * 0.5f, h * 0.2f, 300L)
+        if (!ok) return "Swipe unlock attempt failed (gesture not dispatched)."
+        delay(700)
+        val stillLocked = km?.isKeyguardLocked ?: true
+        return if (!stillLocked) {
+            "Screen unlocked: dismissed the swipe-only lock screen."
+        } else {
+            "Swiped up to unlock, but the screen is still locked. This device may require a credential or the " +
+                "lock screen could not be dismissed by gesture — unlock it manually."
         }
     }
 
