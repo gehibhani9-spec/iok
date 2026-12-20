@@ -88,7 +88,7 @@ private fun HoloApp(viewModel: HoloViewModel) {
                     messages = messages,
                     orbState = orbState,
                     providerLabel = settings.provider.displayName,
-                    hasApiKey = settings.activeApiKey().isNotEmpty(),
+                    hasApiKey = settings.activeApiKey().isNotEmpty() || !settings.provider.requiresKey,
                     onSend = viewModel::sendMessage,
                     onClear = viewModel::clearChat,
                     onOpenSettings = { viewModel.selectTab(3) }

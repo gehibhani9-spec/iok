@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +38,7 @@ import com.holoai.assistant.ai.AiProvider
 import com.holoai.assistant.ai.SettingsConfig
 import com.holoai.assistant.ui.theme.HoloColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     config: SettingsConfig,
@@ -49,6 +52,7 @@ fun SettingsScreen(
     var modelOverride by remember(config) { mutableStateOf(config.modelOverride) }
     var customBaseUrl by remember(config) { mutableStateOf(config.customBaseUrl) }
     var systemPrompt by remember(config) { mutableStateOf(config.systemPrompt) }
+    var extraKeys by remember(config) { mutableStateOf(config.apiKeys) }
     var savedBanner by remember { mutableStateOf(false) }
 
     Column(
@@ -68,14 +72,25 @@ fun SettingsScreen(
         )
 
         Text("Active Provider", color = HoloColors.TextMuted, fontSize = 12.sp)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProviderChip(AiProvider.GEMINI, provider) { provider = it; savedBanner = false }
-                ProviderChip(AiProvider.CLAUDE, provider) { provider = it; savedBanner = false }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AiProvider.values().forEach { item ->
+                ProviderChip(item, provider) { provider = it; savedBanner = false }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProviderChip(AiProvider.OPENAI, provider) { provider = it; savedBanner = false }
-                ProviderChip(AiProvider.OPENROUTER, provider) { provider = it; savedBanner = false }
+        }
+
+        if (provider.signupHint.isNotBlank()) {
+            Text(provider.signupHint, color = HoloColors.TextMuted, fontSize = 12.sp)
+        }
+        if (provider.usesExtraKey) {
+            SecretField(
+                label = "${provider.displayName} API Key" + if (provider.requiresKey) "" else " (optional)",
+                value = extraKeys[provider.name].orEmpty()
+            ) {
+                extraKeys = extraKeys + (provider.name to it)
+                savedBanner = false
             }
         }
 
@@ -89,6 +104,28 @@ fun SettingsScreen(
             value = modelOverride,
             onValueChange = { modelOverride = it; savedBanner = false }
         )
+
+        if (provider.suggestedModels.isNotEmpty()) {
+            Text("Suggested models (tap to use)", color = HoloColors.TextMuted, fontSize = 12.sp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                provider.suggestedModels.forEach { model ->
+                    FilterChip(
+                        selected = modelOverride.trim() == model,
+                        onClick = { modelOverride = model; savedBanner = false },
+                        label = { Text(model, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = HoloColors.HoloCyan,
+                            selectedLabelColor = Color(0xFF040712),
+                            containerColor = HoloColors.GlassCard,
+                            labelColor = HoloColors.TextPrimary
+                        )
+                    )
+                }
+            }
+        }
 
         PlainField(
             label = "Custom Base URL (default: ${provider.defaultBaseUrl})",
@@ -117,7 +154,8 @@ fun SettingsScreen(
                         openRouterKey = openRouterKey,
                         modelOverride = modelOverride,
                         customBaseUrl = customBaseUrl,
-                        systemPrompt = systemPrompt
+                        systemPrompt = systemPrompt,
+                        apiKeys = extraKeys
                     )
                 )
                 savedBanner = true

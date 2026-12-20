@@ -20,11 +20,19 @@ class SettingsStore(context: Context) {
             modelOverride = prefs.getString("model_override", "").orEmpty(),
             customBaseUrl = prefs.getString("custom_base_url", "").orEmpty(),
             systemPrompt = prefs.getString("system_prompt", DEFAULT_AGENT_SYSTEM_PROMPT)
-                ?: DEFAULT_AGENT_SYSTEM_PROMPT
+                ?: DEFAULT_AGENT_SYSTEM_PROMPT,
+            apiKeys = AiProvider.values()
+                .filter { it.usesExtraKey }
+                .associate { it.name to prefs.getString("key_${it.name}", "").orEmpty() }
         )
     }
 
     fun save(config: SettingsConfig) {
+        val editor = prefs.edit()
+        AiProvider.values().filter { it.usesExtraKey }.forEach {
+            editor.putString("key_${it.name}", config.apiKeys[it.name].orEmpty())
+        }
+        editor.apply()
         prefs.edit()
             .putString("provider", config.provider.name)
             .putString("gemini_key", config.geminiKey)

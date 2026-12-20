@@ -27,9 +27,15 @@ class CloudAiClient {
         onDelta: (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = config.activeApiKey()
-        if (apiKey.isEmpty()) {
+        if (apiKey.isEmpty() && config.provider.requiresKey) {
             return@withContext Result.failure(
                 IllegalStateException("No API key set for ${config.provider.displayName}. Open Settings to add your key.")
+            )
+        }
+
+        if (config.activeBaseUrl().isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("No Base URL set for ${config.provider.displayName}. Enter it in Settings > Custom Base URL (e.g. https://host/v1).")
             )
         }
 
@@ -37,7 +43,7 @@ class CloudAiClient {
             val request = when (config.provider) {
                 AiProvider.GEMINI -> buildGeminiRequest(config, apiKey, history)
                 AiProvider.CLAUDE -> buildClaudeRequest(config, apiKey, history)
-                AiProvider.OPENAI, AiProvider.OPENROUTER -> buildOpenAiRequest(config, apiKey, history)
+                else -> buildOpenAiRequest(config, apiKey, history)
             }
 
             client.newCall(request).execute().use { response ->
@@ -53,11 +59,15 @@ class CloudAiClient {
                 )
 
                 val fullText = StringBuilder()
+                val nonSse = StringBuilder()
                 BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         val raw = line ?: continue
-                        if (!raw.startsWith("data:")) continue
+                        if (!raw.startsWith("data:")) {
+                            if (nonSse.length < 200_000) nonSse.append(raw).append('\n')
+                            continue
+                        }
                         val payload = raw.removePrefix("data:").trim()
                         if (payload.isEmpty() || payload == "[DONE]") continue
 
@@ -66,6 +76,16 @@ class CloudAiClient {
                             fullText.append(delta)
                             onDelta(delta)
                         }
+                    }
+                }
+                if (fullText.isEmpty() && nonSse.isNotBlank()) {
+                    // Some providers ignore stream=true and return one plain JSON body (or a JSON error).
+                    val fallback = parseNonStreamBody(nonSse.toString().trim())
+                    if (fallback.first.isNotEmpty()) {
+                        fullText.append(fallback.first)
+                        onDelta(fallback.first)
+                    } else if (fallback.second.isNotEmpty()) {
+                        return@withContext Result.failure(IllegalStateException(fallback.second))
                     }
                 }
                 Result.success(fullText.toString())
@@ -160,10 +180,12 @@ class CloudAiClient {
 
         val builder = Request.Builder()
             .url("${config.activeBaseUrl()}/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
             .post(bodyJson.toString().toRequestBody(jsonMediaType))
+        if (apiKey.isNotEmpty()) {
+            builder.header("Authorization", "Bearer $apiKey")
+        }
 
-        if (config.provider == AiProvider.OPENROUTER) {
+        if (config.provider == AiProvider.OPENROUTER || config.provider == AiProvider.OPENROUTER_FREE) {
             builder.header("HTTP-Referer", "https://holoai.local")
             builder.header("X-Title", "HoloAI Android")
         }
@@ -192,15 +214,32 @@ class CloudAiClient {
                         ""
                     }
                 }
-                AiProvider.OPENAI, AiProvider.OPENROUTER -> {
+                else -> {
                     val choices = json.optJSONArray("choices") ?: return ""
-                    choices.optJSONObject(0)
-                        ?.optJSONObject("delta")
-                        ?.optString("content", "").orEmpty()
+                    val delta = choices.optJSONObject(0)?.optJSONObject("delta") ?: return ""
+                    // Many providers send "content": null on role/finish chunks; org.json would turn that into "null".
+                    if (delta.isNull("content")) "" else delta.optString("content", "")
                 }
             }
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /** Returns (text, errorMessage) from a non-streamed OpenAI-style JSON body. */
+    private fun parseNonStreamBody(body: String): Pair<String, String> {
+        return try {
+            val json = JSONObject(body)
+            val err = json.opt("error")
+            if (err != null && err != JSONObject.NULL) {
+                val msg = (err as? JSONObject)?.optString("message").orEmpty().ifEmpty { err.toString() }
+                return "" to msg.take(500)
+            }
+            val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            val text = if (message == null || message.isNull("content")) "" else message.optString("content", "")
+            text to ""
+        } catch (_: Exception) {
+            "" to ""
         }
     }
 }
