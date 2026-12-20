@@ -363,13 +363,21 @@ fun HoloChatScreen(
                 "Read my screen",
                 "Open YouTube",
                 "Order a pizza",
+                "Play the game on my screen",
+                "Analyze my gameplay and play like me",
                 "Search the web for AI news",
                 "Browse wikipedia.org",
                 "Explain quantum computing"
             )
             quickPrompts.forEach { prompt ->
                 AssistChip(
-                    onClick = { onSend(prompt, emptyList()) },
+                    onClick = {
+                        // Send any attachments the user already picked (e.g. a gameplay
+                        // video) together with the tapped prompt.
+                        onSend(prompt, pendingAttachments)
+                        pendingAttachments = emptyList()
+                        attachError = null
+                    },
                     label = { Text(prompt, fontSize = 12.sp) },
                     colors = AssistChipDefaults.assistChipColors(
                         containerColor = HoloColors.GlassCard,

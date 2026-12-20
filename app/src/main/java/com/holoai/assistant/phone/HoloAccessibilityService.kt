@@ -4,15 +4,20 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 
 data class UiNodeInfo(
@@ -23,6 +28,14 @@ data class UiNodeInfo(
     val editable: Boolean,
     val centerX: Int,
     val centerY: Int
+)
+
+data class ScreenshotData(
+    val jpegBytes: ByteArray,
+    val imageWidth: Int,
+    val imageHeight: Int,
+    val deviceWidth: Int,
+    val deviceHeight: Int
 )
 
 object PhoneBridge {
@@ -65,6 +78,33 @@ object PhoneBridge {
     suspend fun swipe(direction: String): Boolean {
         val svc = serviceInstance ?: return false
         return svc.performSwipe(direction)
+    }
+
+    suspend fun press(x: Float, y: Float, durationMs: Long): Boolean {
+        val svc = serviceInstance ?: return false
+        return svc.performPress(x, y, durationMs)
+    }
+
+    suspend fun swipePoints(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        val svc = serviceInstance ?: return false
+        return svc.performSwipePoints(x1, y1, x2, y2, durationMs)
+    }
+
+    /** Screenshot (Android 11+) downscaled to [maxWidth]px as JPEG, for vision-capable models. */
+    suspend fun takeScreenshot(maxWidth: Int = 720): ScreenshotData? {
+        val svc = serviceInstance ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val bytes = svc.captureScreenshotJpeg(maxWidth) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val dm = svc.resources.displayMetrics
+        return ScreenshotData(
+            jpegBytes = bytes,
+            imageWidth = if (bounds.outWidth > 0) bounds.outWidth else dm.widthPixels,
+            imageHeight = if (bounds.outHeight > 0) bounds.outHeight else dm.heightPixels,
+            deviceWidth = dm.widthPixels,
+            deviceHeight = dm.heightPixels
+        )
     }
 
     fun typeText(text: String): Boolean {
@@ -263,6 +303,103 @@ class HoloAccessibilityService : AccessibilityService() {
             if (found != null) return found
         }
         return null
+    }
+
+    suspend fun performPress(x: Float, y: Float, durationMs: Long): Boolean = suspendCancellableCoroutine { cont ->
+        val dur = durationMs.coerceIn(50L, 10_000L)
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            },
+            null
+        )
+        if (!dispatched && cont.isActive) cont.resume(false)
+    }
+
+    suspend fun performSwipePoints(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val dur = durationMs.coerceIn(100L, 2_000L)
+            val path = Path().apply {
+                moveTo(x1, y1)
+                lineTo(x2, y2)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val dispatched = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                null
+            )
+            if (!dispatched && cont.isActive) cont.resume(false)
+        }
+
+    /** Requires Android 11 (API 30) and canTakeScreenshot in the service config. Returns null on failure. */
+    suspend fun captureScreenshotJpeg(maxWidth: Int = 720, quality: Int = 70): ByteArray? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            var result: ByteArray? = null
+                            try {
+                                val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                hw?.recycle()
+                                if (soft != null) {
+                                    val scaled: Bitmap = if (soft.width > maxWidth) {
+                                        val targetH = (soft.height.toLong() * maxWidth / soft.width).toInt().coerceAtLeast(1)
+                                        Bitmap.createScaledBitmap(soft, maxWidth, targetH, true)
+                                    } else {
+                                        soft
+                                    }
+                                    val out = ByteArrayOutputStream()
+                                    if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                                        result = out.toByteArray()
+                                    }
+                                    if (scaled !== soft) scaled.recycle()
+                                    soft.recycle()
+                                }
+                            } catch (_: Exception) {
+                                result = null
+                            } finally {
+                                try {
+                                    screenshot.hardwareBuffer.close()
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (cont.isActive) cont.resume(result)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
     }
 
     fun performNamedGlobalAction(action: String): Boolean {

@@ -1,6 +1,9 @@
 package com.holoai.assistant.ai
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -121,7 +124,82 @@ object AttachmentReader {
     }
 
     fun readAll(context: Context, uris: List<Uri>): List<ChatAttachment> =
-        uris.take(MAX_ATTACHMENTS_PER_MESSAGE).map { read(context, it) }
+        uris.take(MAX_ATTACHMENTS_PER_MESSAGE).flatMap { uri ->
+            val att = read(context, uri)
+            if (att.kind == AttachmentKind.VIDEO) {
+                // Also sample a contact sheet of frames so providers without video
+                // input (Claude, most OpenAI-compatible models) can still analyze
+                // gameplay videos. Gemini receives the video itself as well.
+                val sheet = extractFramesSheet(context, uri, att.name)
+                if (sheet != null) listOf(att, sheet) else listOf(att)
+            } else {
+                listOf(att)
+            }
+        }
+
+    /** Builds one JPEG contact sheet from 8 evenly sampled frames of a video, or null if extraction fails. */
+    private fun extractFramesSheet(context: Context, uri: Uri, videoName: String): ChatAttachment? {
+        val retriever = MediaMetadataRetriever()
+        val thumbs = mutableListOf<Bitmap>()
+        var sheet: Bitmap? = null
+        try {
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val frameCount = 8
+            val timesUs: List<Long> = if (durationMs > 0) {
+                (0 until frameCount).map { i ->
+                    (((i + 0.5) / frameCount) * durationMs * 1000.0).toLong()
+                }
+            } else {
+                listOf(0L)
+            }
+            val thumbW = 360
+            for (timeUs in timesUs) {
+                val frame = try {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                val thumbH = (frame.height.toFloat() * thumbW / frame.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+                val scaled = if (frame.width != thumbW) {
+                    Bitmap.createScaledBitmap(frame, thumbW, thumbH, true)
+                } else {
+                    frame
+                }
+                if (scaled !== frame) frame.recycle()
+                thumbs.add(scaled)
+            }
+            if (thumbs.isEmpty()) return null
+            val cols = 2
+            val rows = (thumbs.size + cols - 1) / cols
+            val thumbH = thumbs.maxOf { it.height }
+            sheet = Bitmap.createBitmap(cols * thumbW, rows * thumbH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(sheet)
+            thumbs.forEachIndexed { index, bmp ->
+                canvas.drawBitmap(bmp, (index % cols * thumbW).toFloat(), (index / cols * thumbH).toFloat(), null)
+            }
+            val out = ByteArrayOutputStream()
+            if (!sheet.compress(Bitmap.CompressFormat.JPEG, 75, out)) return null
+            val baseName = videoName.substringBeforeLast('.', videoName).ifBlank { "video" }
+            return ChatAttachment(
+                id = UUID.randomUUID().toString(),
+                name = "$baseName-frames.jpg",
+                mimeType = "image/jpeg",
+                kind = AttachmentKind.IMAGE,
+                sizeBytes = out.size().toLong(),
+                base64Data = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            )
+        } catch (_: Exception) {
+            return null
+        } finally {
+            thumbs.forEach { it.recycle() }
+            sheet?.recycle()
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private fun readUpTo(input: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()

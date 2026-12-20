@@ -1,9 +1,11 @@
 package com.holoai.assistant
 
 import android.app.Application
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.holoai.assistant.ai.AiProvider
+import com.holoai.assistant.ai.AttachmentKind
 import com.holoai.assistant.ai.ChatAttachment
 import com.holoai.assistant.ai.ChatMessage
 import com.holoai.assistant.ai.CloudAiClient
@@ -17,6 +19,7 @@ import com.holoai.assistant.data.SettingsStore
 import com.holoai.assistant.phone.PhoneBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -154,7 +157,7 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
         var currentAssistantId: String? = null
         try {
         val cfg = _settings.value
-        val maxRounds = 5
+        val maxRounds = 10
 
         for (round in 0 until maxRounds) {
             _orbState.value = HoloOrbState.THINKING
@@ -170,9 +173,26 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
             _messages.value = _messages.value + placeholder
 
             val rawResponse = StringBuilder()
+            // Keep only the latest tool screenshot in the API history (older ones are
+            // still shown in chat) so long game sessions don't resend every frame.
+            // Likewise, after the first round drop raw user videos (their sampled
+            // frame sheets stay) so gameplay analysis is not resent every move.
+            val historyForApi = _messages.value.dropLast(1).let { msgs ->
+                val lastShotIdx = msgs.indexOfLast { it.role == MessageRole.TOOL && it.attachments.isNotEmpty() }
+                msgs.mapIndexed { idx, msg ->
+                    val atts = when {
+                        msg.role == MessageRole.TOOL && msg.attachments.isNotEmpty() && idx != lastShotIdx ->
+                            emptyList()
+                        round > 0 && msg.role == MessageRole.USER ->
+                            msg.attachments.filter { it.kind != AttachmentKind.VIDEO }
+                        else -> msg.attachments
+                    }
+                    if (atts == msg.attachments) msg else msg.copy(attachments = atts)
+                }
+            }
             val result = aiClient.streamChat(
                 config = cfg,
-                history = _messages.value.dropLast(1)
+                history = historyForApi
             ) { delta ->
                 _orbState.value = HoloOrbState.STREAMING
                 rawResponse.append(delta)
@@ -207,13 +227,43 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _orbState.value = HoloOrbState.EXECUTING
-            val observations = tools.map { tool ->
+            val observations = mutableListOf<String>()
+            val observationAttachments = mutableListOf<ChatAttachment>()
+            for (tool in tools) {
                 try {
-                    executeTool(tool)
+                    if (tool.name == "see_screen") {
+                        val shot = PhoneBridge.takeScreenshot()
+                        if (shot == null) {
+                            observations.add(
+                                "see_screen failed: screenshot needs Android 11+ and the Accessibility service enabled. " +
+                                    "Tell the user to enable HoloAI Phone Controller in Accessibility Settings."
+                            )
+                        } else {
+                            observationAttachments.add(
+                                ChatAttachment(
+                                    id = UUID.randomUUID().toString(),
+                                    name = "screenshot-${System.currentTimeMillis()}.jpg",
+                                    mimeType = "image/jpeg",
+                                    kind = AttachmentKind.IMAGE,
+                                    sizeBytes = shot.jpegBytes.size.toLong(),
+                                    base64Data = Base64.encodeToString(shot.jpegBytes, Base64.NO_WRAP)
+                                )
+                            )
+                            val sx = shot.deviceWidth.toDouble() / shot.imageWidth.coerceAtLeast(1)
+                            val sy = shot.deviceHeight.toDouble() / shot.imageHeight.coerceAtLeast(1)
+                            observations.add(
+                                "see_screen: screenshot attached as an image (image size ${shot.imageWidth}x${shot.imageHeight}). " +
+                                    "Device screen is ${shot.deviceWidth}x${shot.deviceHeight} pixels. tap/press/swipe_xy take DEVICE pixels: " +
+                                    "deviceX = imageX * $sx, deviceY = imageY * $sy."
+                            )
+                        }
+                    } else {
+                        observations.add(executeTool(tool))
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    "Tool '${tool.name}' failed: ${e.message ?: e.javaClass.simpleName}"
+                    observations.add("Tool '${tool.name}' failed: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
             val obsText = observations.joinToString("\n\n")
@@ -221,7 +271,8 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 id = UUID.randomUUID().toString(),
                 role = MessageRole.TOOL,
                 content = obsText,
-                providerLabel = "Device Tool"
+                providerLabel = "Device Tool",
+                attachments = observationAttachments
             )
         }
         } catch (e: CancellationException) {
@@ -283,6 +334,27 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 val dir = args.optString("direction", "down")
                 val ok = PhoneBridge.swipe(dir)
                 if (ok) "Swiped $dir." else "swipe failed: Accessibility Service not enabled."
+            }
+            "swipe_xy" -> {
+                val x1 = args.optDouble("fromX", 540.0).toFloat()
+                val y1 = args.optDouble("fromY", 1400.0).toFloat()
+                val x2 = args.optDouble("toX", 540.0).toFloat()
+                val y2 = args.optDouble("toY", 800.0).toFloat()
+                val dur = args.optLong("durationMs", 300L)
+                val ok = PhoneBridge.swipePoints(x1, y1, x2, y2, dur)
+                if (ok) "Swiped ($x1,$y1) -> ($x2,$y2) over ${dur}ms." else "swipe_xy failed: Accessibility Service not enabled."
+            }
+            "press" -> {
+                val x = args.optDouble("x", 540.0).toFloat()
+                val y = args.optDouble("y", 960.0).toFloat()
+                val dur = args.optLong("durationMs", 600L)
+                val ok = PhoneBridge.press(x, y, dur)
+                if (ok) "Pressed ($x, $y) for ${dur}ms." else "press failed: Accessibility Service not enabled."
+            }
+            "wait" -> {
+                val ms = args.optLong("ms", 500L).coerceIn(0L, 5000L)
+                delay(ms)
+                "Waited ${ms}ms."
             }
             "type_text" -> {
                 val text = args.optString("text", "")

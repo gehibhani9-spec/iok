@@ -379,8 +379,16 @@ class CloudAiClient {
                                             .put("format", audioFmt)
                                     )
                             )
+                        att.kind == AttachmentKind.VIDEO ->
+                            // Video itself is not sent to OpenAI-compatible providers;
+                            // sampled frame images attached with the message carry its content.
+                            content.put(
+                                JSONObject()
+                                    .put("type", "text")
+                                    .put("text", unsupportedNote(att, "this provider cannot receive video directly; sampled frames are attached with this message"))
+                            )
                         else ->
-                            // PDFs, videos and other binary files: OpenAI-compatible
+                            // PDFs and other binary files: OpenAI-compatible
                             // "file" part (used by OpenAI / OpenRouter for documents).
                             content.put(
                                 JSONObject()
