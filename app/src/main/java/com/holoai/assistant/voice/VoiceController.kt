@@ -76,7 +76,7 @@ class VoiceController(context: Context) {
     }
 
     fun isRecognitionAvailable(): Boolean =
-        SpeechRecognizer.isSpeechRecognitionAvailable(appContext)
+        SpeechRecognizer.isRecognitionAvailable(appContext)
 
     fun listen(onResult: (String) -> Unit, onError: (Int) -> Unit) {
         speechResult = onResult
