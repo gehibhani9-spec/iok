@@ -154,6 +154,9 @@ fun HoloChatScreen(
     }
 
     var handsFree by remember { mutableStateOf(false) }
+    var speakNextReply by remember { mutableStateOf(false) }
+    var wakeMode by remember { mutableStateOf(false) }
+    var wakeAwaitingCommand by remember { mutableStateOf(false) }
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var voiceError by remember { mutableStateOf<String?>(null) }
@@ -172,11 +175,40 @@ fun HoloChatScreen(
         onDispose { voiceController.release() }
     }
 
+    fun isSleepPhrase(lower: String): Boolean =
+        listOf("jarvis sleep", "go to sleep", "sleep mode", "stop listening", "jarvis stop")
+            .any { lower.contains(it) }
+
+    fun wakeCommandRemainder(raw: String): String {
+        var t = raw.lowercase()
+        val idx = t.indexOf("jarvis")
+        if (idx < 0) return ""
+        t = t.substring(idx + "jarvis".length)
+        val prefixes = listOf("wake up", "wakeup", "wake", "hey", "okay", "ok", ",", ".")
+        var changed = true
+        while (changed) {
+            changed = false
+            val trimmed = t.trim()
+            for (prefix in prefixes) {
+                if (trimmed.startsWith(prefix)) {
+                    t = trimmed.substring(prefix.length)
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) t = trimmed
+        }
+        return t.trim()
+    }
+
     fun startListening() {
-        if (!handsFree || orbState != HoloOrbState.IDLE) return
+        if (orbState != HoloOrbState.IDLE || isSpeaking) return
         if (!voiceController.isRecognitionAvailable()) {
             voiceError = "Voice recognition isn't available on this phone (the Google app may be needed for speech recognition)."
             handsFree = false
+            wakeMode = false
+            wakeAwaitingCommand = false
+            speakNextReply = false
             return
         }
         voiceError = null
@@ -184,26 +216,112 @@ fun HoloChatScreen(
             onResult = { spoken ->
                 isListening = false
                 val text = spoken.trim()
-                if (text.isEmpty()) {
-                    if (handsFree) {
-                        scope.launch {
-                            delay(600)
-                            startListening()
+                handsFree = false
+                when {
+                    isSleepPhrase(text.lowercase()) -> {
+                        wakeMode = false
+                        wakeAwaitingCommand = false
+                        speakNextReply = false
+                        voiceController.speak("Going to sleep", null)
+                    }
+                    text.isEmpty() -> {
+                        speakNextReply = false
+                        wakeAwaitingCommand = false
+                        voiceError = "Didn't hear anything. Tap the mic and try again."
+                        if (wakeMode) {
+                            scope.launch {
+                                delay(500)
+                                startWakeListening()
+                            }
                         }
                     }
-                } else {
-                    onSend(text, emptyList())
+                    else -> {
+                        wakeAwaitingCommand = false
+                        onSend(text, emptyList())
+                    }
                 }
             },
             onError = { code ->
                 isListening = false
-                if (handsFree && orbState == HoloOrbState.IDLE && !isSpeaking) {
+                handsFree = false
+                wakeAwaitingCommand = false
+                if (wakeMode && !isSpeaking) {
+                    speakNextReply = false
                     scope.launch {
-                        delay(800)
-                        startListening()
+                        delay(600)
+                        startWakeListening()
                     }
-                } else if (!handsFree) {
-                    voiceError = "Voice listening stopped (error $code). Tap the mic to try again."
+                } else {
+                    speakNextReply = false
+                    // Error codes 6 = speech timeout, 7 = no match heard.
+                    voiceError = if (code == 6 || code == 7) {
+                        "Didn't hear anything. Tap the mic and try again."
+                    } else {
+                        "Voice listening stopped (error $code). Tap the mic to try again."
+                    }
+                }
+            }
+        )
+    }
+
+    fun startWakeListening() {
+        if (!wakeMode || orbState != HoloOrbState.IDLE || isSpeaking) return
+        if (!voiceController.isRecognitionAvailable()) {
+            voiceError = "Voice recognition isn't available on this phone (the Google app may be needed for speech recognition)."
+            wakeMode = false
+            handsFree = false
+            speakNextReply = false
+            return
+        }
+        voiceController.listen(
+            onResult = { spoken ->
+                isListening = false
+                if (!wakeMode) return@listen
+                val text = spoken.trim()
+                val lower = text.lowercase()
+                when {
+                    isSleepPhrase(lower) -> {
+                        wakeMode = false
+                        wakeAwaitingCommand = false
+                        speakNextReply = false
+                        voiceController.speak("Going to sleep", null)
+                    }
+                    lower.contains("jarvis") -> {
+                        val command = wakeCommandRemainder(text)
+                        if (command.isNotBlank()) {
+                            // "Jarvis wake up <command>" in a single utterance.
+                            wakeAwaitingCommand = false
+                            handsFree = false
+                            speakNextReply = true
+                            onSend(command, emptyList())
+                        } else {
+                            // Wake word only: acknowledge, then listen for the command.
+                            wakeAwaitingCommand = true
+                            handsFree = true
+                            speakNextReply = true
+                            voiceController.speak("Yes?") {
+                                if (wakeMode && orbState == HoloOrbState.IDLE) {
+                                    startListening()
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        // Unrelated speech: keep silently waiting for the wake word.
+                        scope.launch {
+                            delay(400)
+                            startWakeListening()
+                        }
+                    }
+                }
+            },
+            onError = {
+                isListening = false
+                if (wakeMode && !isSpeaking) {
+                    scope.launch {
+                        delay(600)
+                        startWakeListening()
+                    }
                 }
             }
         )
@@ -212,37 +330,47 @@ fun HoloChatScreen(
     fun speakReply(raw: String) {
         val clean = cleanForSpeech(raw)
         if (clean.isBlank()) {
-            if (handsFree) startListening()
+            speakNextReply = false
+            handsFree = false
+            if (wakeMode) startWakeListening()
             return
         }
         voiceController.speak(clean) {
             isSpeaking = false
-            if (handsFree && orbState == HoloOrbState.IDLE) {
-                startListening()
+            // Task done: no command listening loop (that was the beep loop).
+            // Wake mode resumes silently waiting for "Jarvis"; otherwise stay silent
+            // until the user taps the mic again.
+            speakNextReply = false
+            handsFree = false
+            if (wakeMode && orbState == HoloOrbState.IDLE) {
+                startWakeListening()
             }
         }
     }
 
-    fun enableHandsFree() {
+    fun enableWakeMode() {
         voiceController.onListeningChanged = { value -> isListening = value }
         voiceController.onSpeakingChanged = { value -> isSpeaking = value }
         voiceError = null
         lastSpokenId = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.id
         handsFree = true
-        startListening()
+        speakNextReply = true
+        wakeMode = true
+        wakeAwaitingCommand = false
+        startWakeListening()
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         micGranted = granted
         if (granted) {
-            enableHandsFree()
+            enableWakeMode()
         } else {
             voiceError = "Microphone permission denied. Allow it in Settings > Apps > HoloAI > Permissions to talk hands-free."
         }
     }
 
-    LaunchedEffect(messages, orbState, handsFree) {
-        if (!handsFree || orbState != HoloOrbState.IDLE || isSpeaking) return@LaunchedEffect
+    LaunchedEffect(messages, orbState, handsFree, speakNextReply) {
+        if ((!handsFree && !speakNextReply) || orbState != HoloOrbState.IDLE || isSpeaking) return@LaunchedEffect
         val lastAssistant = messages.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isStreaming }
         if (lastAssistant != null && lastAssistant.id != lastSpokenId && lastAssistant.content.isNotBlank()) {
             lastSpokenId = lastAssistant.id
@@ -389,16 +517,19 @@ fun HoloChatScreen(
         }
 
         // Pending attachments preview + errors + voice status
-        if (pendingAttachments.isNotEmpty() || readingAttachments || attachError != null || handsFree || voiceError != null) {
+        if (pendingAttachments.isNotEmpty() || readingAttachments || attachError != null || handsFree || wakeMode || voiceError != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp)
             ) {
-                if (handsFree) {
+                if (handsFree || wakeMode) {
                     Text(
                         text = when {
                             isSpeaking -> "Holo is speaking…"
+                            wakeAwaitingCommand && isListening -> "Listening… speak now (tap the mic to stop)"
+                            wakeMode && isListening -> "Listening for \"Jarvis wake up\"…"
+                            wakeMode -> "Wake word on — say \"Jarvis wake up\" (tap the mic to stop)"
                             isListening -> "Listening… speak now (tap the mic to stop)"
                             else -> "Hands-free on — tap the mic to stop"
                         },
@@ -501,14 +632,17 @@ fun HoloChatScreen(
 
             IconButton(
                 onClick = {
-                    if (handsFree) {
+                    if (wakeMode || handsFree || isSpeaking) {
+                        wakeMode = false
+                        wakeAwaitingCommand = false
                         handsFree = false
+                        speakNextReply = false
                         voiceController.stopListening()
                         voiceController.stopSpeaking()
                         isListening = false
                         isSpeaking = false
                     } else if (micGranted) {
-                        enableHandsFree()
+                        enableWakeMode()
                     } else {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
@@ -516,12 +650,12 @@ fun HoloChatScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(if (handsFree) HoloColors.HoloWarn else HoloColors.GlassCard)
+                    .background(if (wakeMode || handsFree || isSpeaking) HoloColors.HoloWarn else HoloColors.GlassCard)
             ) {
                 Icon(
                     imageVector = Icons.Default.Mic,
-                    contentDescription = if (handsFree) "Stop hands-free talking" else "Start hands-free talking",
-                    tint = if (handsFree) Color(0xFF040712) else HoloColors.HoloCyan
+                    contentDescription = if (wakeMode || handsFree || isSpeaking) "Stop wake-word listening" else "Start wake-word listening: say Jarvis wake up",
+                    tint = if (wakeMode || handsFree || isSpeaking) Color(0xFF040712) else HoloColors.HoloCyan
                 )
             }
 

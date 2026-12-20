@@ -3,6 +3,7 @@ package com.holoai.assistant.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -19,6 +20,10 @@ import java.util.Locale
 class VoiceController(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var savedVolumes: Map<Int, Int>? = null
+
+    private val startListeningRunnable = Runnable { actuallyStartListening() }
 
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -53,15 +58,18 @@ class VoiceController(context: Context) {
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
+            restoreStreamsAfterListening()
             mainHandler.post { onListeningChanged?.invoke(false) }
         }
 
         override fun onError(error: Int) {
+            restoreStreamsAfterListening()
             mainHandler.post { onListeningChanged?.invoke(false) }
             speechError?.invoke(error)
         }
 
         override fun onResults(results: Bundle?) {
+            restoreStreamsAfterListening()
             mainHandler.post { onListeningChanged?.invoke(false) }
             val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             speechResult?.invoke(texts?.firstOrNull().orEmpty())
@@ -86,6 +94,15 @@ class VoiceController(context: Context) {
             onError(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)
             return
         }
+        // Briefly mute the streams the recognition service beeps on, then start
+        // listening a moment later so the start beep is silenced. Volumes are
+        // restored as soon as speech ends/errors/returns a result.
+        muteStreamsForListening()
+        mainHandler.removeCallbacks(startListeningRunnable)
+        mainHandler.postDelayed(startListeningRunnable, 250)
+    }
+
+    private fun actuallyStartListening() {
         try {
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
@@ -101,12 +118,50 @@ class VoiceController(context: Context) {
             recognizer?.startListening(intent)
             mainHandler.post { onListeningChanged?.invoke(true) }
         } catch (_: Exception) {
+            restoreStreamsAfterListening()
             mainHandler.post { onListeningChanged?.invoke(false) }
-            onError(SpeechRecognizer.ERROR_CLIENT)
+            speechError?.invoke(SpeechRecognizer.ERROR_CLIENT)
+        }
+    }
+
+    private fun muteStreamsForListening() {
+        val am = audioManager ?: return
+        if (savedVolumes != null) return
+        val streams = listOf(
+            AudioManager.STREAM_SYSTEM,
+            AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_RING
+        )
+        savedVolumes = streams.associateWith { stream ->
+            try {
+                am.getStreamVolume(stream)
+            } catch (_: Exception) {
+                0
+            }
+        }
+        streams.forEach { stream ->
+            try {
+                am.setStreamVolume(stream, 0, 0)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun restoreStreamsAfterListening() {
+        val am = audioManager ?: return
+        val saved = savedVolumes ?: return
+        savedVolumes = null
+        saved.forEach { (stream, volume) ->
+            try {
+                am.setStreamVolume(stream, volume, 0)
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun stopListening() {
+        mainHandler.removeCallbacks(startListeningRunnable)
+        restoreStreamsAfterListening()
         try {
             recognizer?.cancel()
         } catch (_: Exception) {
@@ -137,6 +192,8 @@ class VoiceController(context: Context) {
     }
 
     fun release() {
+        mainHandler.removeCallbacks(startListeningRunnable)
+        restoreStreamsAfterListening()
         try {
             recognizer?.destroy()
         } catch (_: Exception) {
