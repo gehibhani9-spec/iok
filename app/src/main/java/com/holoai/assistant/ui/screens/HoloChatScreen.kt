@@ -365,6 +365,7 @@ fun HoloChatScreen(
                 "Order a pizza",
                 "Play the game on my screen",
                 "Analyze my gameplay and play like me",
+                "Predict the phone moves in my video",
                 "Search the web for AI news",
                 "Browse wikipedia.org",
                 "Explain quantum computing"

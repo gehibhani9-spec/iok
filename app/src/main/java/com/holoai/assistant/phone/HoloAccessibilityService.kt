@@ -91,7 +91,7 @@ object PhoneBridge {
     }
 
     /** Screenshot (Android 11+) downscaled to [maxWidth]px as JPEG, for vision-capable models. */
-    suspend fun takeScreenshot(maxWidth: Int = 720): ScreenshotData? {
+    suspend fun takeScreenshot(maxWidth: Int = 512): ScreenshotData? {
         val svc = serviceInstance ?: return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val bytes = svc.captureScreenshotJpeg(maxWidth) ?: return null
@@ -235,7 +235,7 @@ class HoloAccessibilityService : AccessibilityService() {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 200L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val dispatched = dispatchGesture(
             gesture,
@@ -352,7 +352,7 @@ class HoloAccessibilityService : AccessibilityService() {
         }
 
     /** Requires Android 11 (API 30) and canTakeScreenshot in the service config. Returns null on failure. */
-    suspend fun captureScreenshotJpeg(maxWidth: Int = 720, quality: Int = 70): ByteArray? {
+    suspend fun captureScreenshotJpeg(maxWidth: Int = 512, quality: Int = 62): ByteArray? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return suspendCancellableCoroutine { cont ->
             try {

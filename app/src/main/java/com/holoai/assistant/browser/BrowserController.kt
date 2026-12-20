@@ -106,7 +106,7 @@ class BrowserController {
      */
     suspend fun snapshotPage(): String = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext "Built-in browser is not open yet; open the Browser tab or load a URL first."
-        delay(1000)
+        delay(300)
         val script = """
             (function() {
                 function label(el) {
@@ -118,12 +118,12 @@ class BrowserController {
                     return r.width > 0 && r.height > 0;
                 }
                 var els = Array.from(document.querySelectorAll('a[href],button,input,select,textarea,[role="button"]'))
-                    .filter(visible).slice(0, 60);
+                    .filter(visible).slice(0, 40);
                 var items = els.map(function(el, i) {
                     return (i + 1) + '. <' + el.tagName.toLowerCase() + (el.type ? (':' + el.type) : '') + '> ' + label(el);
                 }).join('\n');
                 var body = document.body ? document.body.innerText : '';
-                return 'Title: ' + document.title + '\nURL: ' + location.href + '\n\nVisible text:\n' + body.slice(0, 3000)
+                return 'Title: ' + document.title + '\nURL: ' + location.href + '\n\nVisible text:\n' + body.slice(0, 2000)
                     + '\n\nActionable elements:\n' + items;
             })();
         """.trimIndent()
@@ -132,7 +132,7 @@ class BrowserController {
 
     suspend fun clickByText(target: String): String = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext "Built-in browser is not open yet."
-        delay(800)
+        delay(250)
         val raw = JSONObject.quote(target)
         val script = """
             (function() {
@@ -146,23 +146,63 @@ class BrowserController {
                     var r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 });
-                for (var i = 0; i < els.length; i++) {
-                    if (label(els[i]).toLowerCase().indexOf(q) >= 0) {
-                        els[i].scrollIntoView({ block: 'center' });
-                        els[i].click();
-                        return 'Clicked: ' + label(els[i]);
+                // Buttons first, then exact-label matches before substring matches,
+                // so an "Add" button on the wanted item wins over header/support text.
+                var ordered = els.filter(function(el) { return el.tagName === 'BUTTON'; })
+                    .concat(els.filter(function(el) { return el.tagName !== 'BUTTON'; }));
+                for (var pass = 0; pass < 3; pass++) {
+                    for (var i = 0; i < ordered.length; i++) {
+                        var lab = label(ordered[i]).toLowerCase();
+                        var hit = (pass === 0 && lab === q) ||
+                            (pass === 1 && lab.indexOf(q) === 0) ||
+                            (pass === 2 && lab.indexOf(q) >= 0);
+                        if (hit) {
+                            ordered[i].scrollIntoView({ block: 'center' });
+                            ordered[i].click();
+                            return 'Clicked: ' + label(ordered[i]);
+                        }
                     }
                 }
                 return 'No visible element matching "' + raw + '". Visible options: '
-                    + els.slice(0, 25).map(label).join(' | ');
+                    + ordered.slice(0, 25).map(label).join(' | ');
             })();
         """.trimIndent()
-        evalJsOnMain(wv, script)
+        val clickResult = evalJsOnMain(wv, script)
+        if (!clickResult.startsWith("Clicked:")) return@withContext clickResult
+
+        // A click is only an attempt (it may open a customization sheet or hit a
+        // popup instead of adding anything), so report what the page shows after.
+        delay(400)
+        val evidenceScript = """
+            (function() {
+                function visible(el) {
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }
+                var btns = Array.from(document.querySelectorAll('a,button,[role="button"]'))
+                    .filter(visible)
+                    .map(function(el) {
+                        return (el.getAttribute('aria-label') || el.innerText || el.value || '')
+                            .trim().replace(/\s+/g, ' ');
+                    })
+                    .filter(function(t) { return /cart|checkout|added|confirm|proceed/i.test(t); })
+                    .slice(0, 15);
+                var lines = (document.body ? document.body.innerText : '').split('\n')
+                    .map(function(l) { return l.trim(); })
+                    .filter(function(l) { return l.length > 0 && /cart|checkout|added/i.test(l); })
+                    .slice(0, 10);
+                return 'After-click page evidence — cart/button text: ' + (btns.join(' | ') || '(none)')
+                    + '\nMatching page lines: ' + (lines.join(' | ') || '(none)');
+            })();
+        """.trimIndent()
+        val evidence = evalJsOnMain(wv, evidenceScript)
+        clickResult + "\n" + evidence +
+            "\nA click alone does not prove success. Verify the item/quantity in the cart from a snapshot before telling the user it worked."
     }
 
     suspend fun fillField(target: String, value: String): String = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext "Built-in browser is not open yet."
-        delay(800)
+        delay(250)
         val rawTarget = JSONObject.quote(target)
         val rawValue = JSONObject.quote(value)
         val script = """
@@ -202,7 +242,7 @@ class BrowserController {
 
     suspend fun submitPage(): String = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext "Built-in browser is not open yet."
-        delay(800)
+        delay(250)
         val script = """
             (function() {
                 if (document.forms && document.forms.length > 0) {

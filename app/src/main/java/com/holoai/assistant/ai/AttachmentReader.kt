@@ -143,9 +143,9 @@ object AttachmentReader {
                 // input (Claude, most OpenAI-compatible models) can still analyze
                 // gameplay videos. For videos over the inline size limit the frame
                 // sheet is the payload; smaller videos are also sent to Gemini itself.
-                val sheet = extractFramesSheet(context, uri, att.name)
+                val sheets = extractFramesSheets(context, uri, att.name)
                 when {
-                    sheet != null -> listOf(att, sheet)
+                    sheets.isNotEmpty() -> listOf(att) + sheets
                     att.base64Data != null -> listOf(att)
                     else -> throw IllegalArgumentException(
                         "'${att.name}' is larger than ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB and HoloAI could not read frames from it. " +
@@ -157,15 +157,19 @@ object AttachmentReader {
             }
         }
 
-    /** Builds one JPEG contact sheet from 8 evenly sampled frames of a video, or null if extraction fails. */
-    private fun extractFramesSheet(context: Context, uri: Uri, videoName: String): ChatAttachment? {
+    /**
+     * Builds JPEG contact sheets (8 frames each) from 16 evenly sampled frames of a
+     * video, so chronological move/touch analysis has denser coverage than a single
+     * sheet. Returns an empty list if extraction fails.
+     */
+    private fun extractFramesSheets(context: Context, uri: Uri, videoName: String): List<ChatAttachment> {
         val retriever = MediaMetadataRetriever()
         val thumbs = mutableListOf<Bitmap>()
-        var sheet: Bitmap? = null
+        val sheetBitmaps = mutableListOf<Bitmap>()
         try {
             retriever.setDataSource(context, uri)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val frameCount = 8
+            val frameCount = 16
             val timesUs: List<Long> = if (durationMs > 0) {
                 (0 until frameCount).map { i ->
                     (((i + 0.5) / frameCount) * durationMs * 1000.0).toLong()
@@ -189,31 +193,45 @@ object AttachmentReader {
                 if (scaled !== frame) frame.recycle()
                 thumbs.add(scaled)
             }
-            if (thumbs.isEmpty()) return null
-            val cols = 2
-            val rows = (thumbs.size + cols - 1) / cols
-            val thumbH = thumbs.maxOf { it.height }
-            sheet = Bitmap.createBitmap(cols * thumbW, rows * thumbH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(sheet)
-            thumbs.forEachIndexed { index, bmp ->
-                canvas.drawBitmap(bmp, (index % cols * thumbW).toFloat(), (index / cols * thumbH).toFloat(), null)
-            }
-            val out = ByteArrayOutputStream()
-            if (!sheet.compress(Bitmap.CompressFormat.JPEG, 75, out)) return null
+            if (thumbs.isEmpty()) return emptyList()
             val baseName = videoName.substringBeforeLast('.', videoName).ifBlank { "video" }
-            return ChatAttachment(
-                id = UUID.randomUUID().toString(),
-                name = "$baseName-frames.jpg",
-                mimeType = "image/jpeg",
-                kind = AttachmentKind.IMAGE,
-                sizeBytes = out.size().toLong(),
-                base64Data = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            )
+            val chunks = thumbs.chunked(8)
+            val sheets = mutableListOf<ChatAttachment>()
+            chunks.forEachIndexed { chunkIndex, chunk ->
+                val cols = 2
+                val rows = (chunk.size + cols - 1) / cols
+                val thumbH = chunk.maxOf { it.height }
+                val sheet = Bitmap.createBitmap(cols * thumbW, rows * thumbH, Bitmap.Config.ARGB_8888)
+                sheetBitmaps.add(sheet)
+                val canvas = Canvas(sheet)
+                chunk.forEachIndexed { index, bmp ->
+                    canvas.drawBitmap(bmp, (index % cols * thumbW).toFloat(), (index / cols * thumbH).toFloat(), null)
+                }
+                val out = ByteArrayOutputStream()
+                if (sheet.compress(Bitmap.CompressFormat.JPEG, 75, out)) {
+                    val sheetName = if (chunks.size == 1) {
+                        "$baseName-frames.jpg"
+                    } else {
+                        "$baseName-frames-${chunkIndex + 1}.jpg"
+                    }
+                    sheets.add(
+                        ChatAttachment(
+                            id = UUID.randomUUID().toString(),
+                            name = sheetName,
+                            mimeType = "image/jpeg",
+                            kind = AttachmentKind.IMAGE,
+                            sizeBytes = out.size().toLong(),
+                            base64Data = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        )
+                    )
+                }
+            }
+            return sheets
         } catch (_: Exception) {
-            return null
+            return emptyList()
         } finally {
             thumbs.forEach { it.recycle() }
-            sheet?.recycle()
+            sheetBitmaps.forEach { it.recycle() }
             try {
                 retriever.release()
             } catch (_: Exception) {
