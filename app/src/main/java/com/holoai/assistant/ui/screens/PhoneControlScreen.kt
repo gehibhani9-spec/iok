@@ -73,7 +73,7 @@ fun PhoneControlScreen() {
                 text = if (connected) {
                     "HoloAI can read on-screen UI elements and perform taps, swipes, typing, and global navigation across your phone."
                 } else {
-                    "Enable 'HoloAI Phone Controller' in Android Accessibility Settings to let HoloAI control apps across your phone."
+                    "Android requires this one-time permission — no app can control the phone without you granting it. Tap below, open 'HoloAI Phone Controller', and turn it on. After that, HoloAI can navigate apps for you."
                 },
                 color = HoloColors.TextMuted,
                 fontSize = 12.sp

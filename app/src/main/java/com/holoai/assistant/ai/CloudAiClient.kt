@@ -13,6 +13,12 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
+internal data class PreparedMessage(
+    val role: String,
+    val text: String,
+    val attachments: List<ChatAttachment> = emptyList()
+)
+
 class CloudAiClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
@@ -42,7 +48,7 @@ class CloudAiClient {
             )
         }
 
-        val cleanHistory = sanitizeHistory(history)
+        val cleanHistory = buildHistory(history)
         if (cleanHistory.isEmpty()) {
             return@withContext Result.failure(
                 IllegalStateException("No user message to send.")
@@ -200,15 +206,39 @@ class CloudAiClient {
     private fun buildGeminiRequest(
         config: SettingsConfig,
         apiKey: String,
-        history: List<Pair<String, String>>
+        history: List<PreparedMessage>
     ): Request {
         val contents = JSONArray()
-        for ((role, text) in history) {
-            val geminiRole = if (role == "assistant") "model" else "user"
+        for (msg in history) {
+            val geminiRole = if (msg.role == "assistant") "model" else "user"
+            val parts = JSONArray()
+            if (msg.text.isNotBlank()) {
+                parts.put(JSONObject().put("text", msg.text))
+            }
+            for (att in msg.attachments) {
+                when {
+                    att.textContent != null ->
+                        parts.put(JSONObject().put("text", textAttachmentText(att)))
+                    att.base64Data != null ->
+                        parts.put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject()
+                                    .put("mime_type", att.mimeType)
+                                    .put("data", att.base64Data)
+                            )
+                        )
+                    else ->
+                        parts.put(JSONObject().put("text", unsupportedNote(att)))
+                }
+            }
+            if (parts.length() == 0) {
+                parts.put(JSONObject().put("text", ""))
+            }
             contents.put(
                 JSONObject().apply {
                     put("role", geminiRole)
-                    put("parts", JSONArray().put(JSONObject().put("text", text)))
+                    put("parts", parts)
                 }
             )
         }
@@ -236,11 +266,56 @@ class CloudAiClient {
     private fun buildClaudeRequest(
         config: SettingsConfig,
         apiKey: String,
-        history: List<Pair<String, String>>
+        history: List<PreparedMessage>
     ): Request {
         val messages = JSONArray()
-        for ((role, text) in history) {
-            messages.put(JSONObject().put("role", role).put("content", text))
+        for (msg in history) {
+            if (msg.attachments.isEmpty()) {
+                messages.put(JSONObject().put("role", msg.role).put("content", msg.text))
+            } else {
+                val content = JSONArray()
+                if (msg.text.isNotBlank()) {
+                    content.put(JSONObject().put("type", "text").put("text", msg.text))
+                }
+                for (att in msg.attachments) {
+                    when {
+                        att.textContent != null ->
+                            content.put(JSONObject().put("type", "text").put("text", textAttachmentText(att)))
+                        att.kind == AttachmentKind.IMAGE && att.base64Data != null &&
+                            att.mimeType.lowercase() in CLAUDE_IMAGE_MIMES ->
+                            content.put(
+                                JSONObject()
+                                    .put("type", "image")
+                                    .put(
+                                        "source",
+                                        JSONObject()
+                                            .put("type", "base64")
+                                            .put("media_type", att.mimeType.lowercase())
+                                            .put("data", att.base64Data)
+                                    )
+                            )
+                        att.mimeType.lowercase() == "application/pdf" && att.base64Data != null ->
+                            content.put(
+                                JSONObject()
+                                    .put("type", "document")
+                                    .put(
+                                        "source",
+                                        JSONObject()
+                                            .put("type", "base64")
+                                            .put("media_type", "application/pdf")
+                                            .put("data", att.base64Data)
+                                    )
+                            )
+                        else ->
+                            content.put(
+                                JSONObject()
+                                    .put("type", "text")
+                                    .put("text", unsupportedNote(att, "Claude cannot receive this file type directly"))
+                            )
+                    }
+                }
+                messages.put(JSONObject().put("role", msg.role).put("content", content))
+            }
         }
 
         val bodyJson = JSONObject().apply {
@@ -265,14 +340,62 @@ class CloudAiClient {
     private fun buildOpenAiRequest(
         config: SettingsConfig,
         apiKey: String,
-        history: List<Pair<String, String>>
+        history: List<PreparedMessage>
     ): Request {
         val messages = JSONArray()
         if (config.systemPrompt.isNotBlank()) {
             messages.put(JSONObject().put("role", "system").put("content", config.systemPrompt))
         }
-        for ((role, text) in history) {
-            messages.put(JSONObject().put("role", role).put("content", text))
+        for (msg in history) {
+            if (msg.attachments.isEmpty()) {
+                messages.put(JSONObject().put("role", msg.role).put("content", msg.text))
+            } else {
+                val content = JSONArray()
+                if (msg.text.isNotBlank()) {
+                    content.put(JSONObject().put("type", "text").put("text", msg.text))
+                }
+                for (att in msg.attachments) {
+                    val dataUri = "data:${att.mimeType};base64,${att.base64Data.orEmpty()}"
+                    val audioFmt = openAiAudioFormat(att)
+                    when {
+                        att.textContent != null ->
+                            content.put(JSONObject().put("type", "text").put("text", textAttachmentText(att)))
+                        att.base64Data == null ->
+                            content.put(JSONObject().put("type", "text").put("text", unsupportedNote(att)))
+                        att.kind == AttachmentKind.IMAGE ->
+                            content.put(
+                                JSONObject()
+                                    .put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", dataUri))
+                            )
+                        att.kind == AttachmentKind.AUDIO && audioFmt != null ->
+                            content.put(
+                                JSONObject()
+                                    .put("type", "input_audio")
+                                    .put(
+                                        "input_audio",
+                                        JSONObject()
+                                            .put("data", att.base64Data)
+                                            .put("format", audioFmt)
+                                    )
+                            )
+                        else ->
+                            // PDFs, videos and other binary files: OpenAI-compatible
+                            // "file" part (used by OpenAI / OpenRouter for documents).
+                            content.put(
+                                JSONObject()
+                                    .put("type", "file")
+                                    .put(
+                                        "file",
+                                        JSONObject()
+                                            .put("filename", att.name)
+                                            .put("file_data", dataUri)
+                                    )
+                            )
+                    }
+                }
+                messages.put(JSONObject().put("role", msg.role).put("content", content))
+            }
         }
 
         val bodyJson = JSONObject().apply {
@@ -297,29 +420,65 @@ class CloudAiClient {
     }
 
     companion object {
-        internal fun sanitizeHistory(history: List<ChatMessage>): List<Pair<String, String>> {
+        internal val CLAUDE_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+
+        internal fun textAttachmentText(att: ChatAttachment): String =
+            "[Attached file: ${att.name} (${att.mimeType})]\n${att.textContent.orEmpty()}"
+
+        internal fun unsupportedNote(
+            att: ChatAttachment,
+            reason: String = "this file type could not be sent to the model"
+        ): String =
+            "[Attached file '${att.name}' (${att.mimeType}) was not sent: $reason. Its contents are unavailable.]"
+
+        internal fun openAiAudioFormat(att: ChatAttachment): String? {
+            val ext = att.name.substringAfterLast('.', "").lowercase()
+            if (ext == "mp3" || ext == "wav") return ext
+            return when (att.mimeType.lowercase()) {
+                "audio/mpeg", "audio/mp3" -> "mp3"
+                "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+                else -> null
+            }
+        }
+
+        internal fun buildHistory(history: List<ChatMessage>): List<PreparedMessage> {
             val filtered = history
-                .filter { !it.isSystemNotice && !it.isError && it.content.isNotBlank() }
+                .filter { msg ->
+                    !msg.isSystemNotice && !msg.isError &&
+                        (msg.content.isNotBlank() || msg.attachments.isNotEmpty())
+                }
                 .map { msg ->
                     val role = if (msg.role == MessageRole.ASSISTANT) "assistant" else "user"
                     val text = if (msg.role == MessageRole.TOOL) "[Tool Observation]\n${msg.content}" else msg.content
-                    role to text
+                    PreparedMessage(role = role, text = text, attachments = msg.attachments)
                 }
-                .dropWhile { (role, _) -> role != "user" }
+                .dropWhile { it.role != "user" }
 
             if (filtered.isEmpty()) return emptyList()
 
-            val merged = mutableListOf<Pair<String, String>>()
-            for ((role, text) in filtered) {
-                if (merged.isNotEmpty() && merged.last().first == role) {
+            val merged = mutableListOf<PreparedMessage>()
+            for (next in filtered) {
+                if (merged.isNotEmpty() && merged.last().role == next.role) {
                     val prev = merged.removeAt(merged.lastIndex)
-                    merged.add(role to "${prev.second}\n\n$text")
+                    val joined = listOf(prev.text, next.text)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                    merged.add(
+                        PreparedMessage(
+                            role = next.role,
+                            text = joined,
+                            attachments = prev.attachments + next.attachments
+                        )
+                    )
                 } else {
-                    merged.add(role to text)
+                    merged.add(next)
                 }
             }
             return merged
         }
+
+        internal fun sanitizeHistory(history: List<ChatMessage>): List<Pair<String, String>> =
+            buildHistory(history).map { it.role to it.text }
 
         internal fun normalizeGeminiBaseUrl(raw: String): String {
             return raw.trim()

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.holoai.assistant.ai.AiProvider
+import com.holoai.assistant.ai.ChatAttachment
 import com.holoai.assistant.ai.ChatMessage
 import com.holoai.assistant.ai.CloudAiClient
 import com.holoai.assistant.ai.HoloOrbState
@@ -39,7 +40,7 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = MessageRole.ASSISTANT,
-                content = "HoloAI online. Drag my 3D hologram anytime, ask me anything, open the Built-in Browser, or enable Accessibility Control so I can navigate your whole phone.",
+                content = "HoloAI online. Drag my 3D hologram anytime, ask me anything, tap the mic for hands-free talking, attach files/images/videos with +, open the Built-in Browser, or enable Accessibility Control so I can navigate your whole phone.",
                 providerLabel = "System",
                 isSystemNotice = true
             )
@@ -111,14 +112,15 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String, attachments: List<ChatAttachment> = emptyList()) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || _orbState.value != HoloOrbState.IDLE) return
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || _orbState.value != HoloOrbState.IDLE) return
 
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = MessageRole.USER,
-            content = trimmed
+            content = trimmed,
+            attachments = attachments
         )
         _messages.value = _messages.value + userMsg
 
@@ -317,6 +319,25 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 val script = args.optString("script", "document.title")
                 val res = browserController.evalJs(script)
                 "browser_eval_js result:\n$res"
+            }
+            "browser_snapshot" -> {
+                val text = browserController.snapshotPage()
+                "browser_snapshot:\n$text"
+            }
+            "browser_click" -> {
+                val target = args.optString("target", "")
+                val res = browserController.clickByText(target)
+                "browser_click('$target') -> $res"
+            }
+            "browser_fill" -> {
+                val target = args.optString("target", "")
+                val value = args.optString("text", "")
+                val res = browserController.fillField(target, value)
+                "browser_fill('$target') -> $res"
+            }
+            "browser_submit" -> {
+                val res = browserController.submitPage()
+                "browser_submit -> $res"
             }
             else -> "Unknown tool '${tool.name}'."
         }

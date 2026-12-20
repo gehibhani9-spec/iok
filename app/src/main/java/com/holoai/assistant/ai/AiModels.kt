@@ -228,6 +228,30 @@ enum class MessageRole {
     TOOL
 }
 
+enum class AttachmentKind {
+    IMAGE,
+    VIDEO,
+    AUDIO,
+    TEXT,
+    DOCUMENT,
+    OTHER
+}
+
+/**
+ * A file the user attached to a message. Exactly one payload is set:
+ * [textContent] for text-like files (sent as text so every model can read it),
+ * [base64Data] for binary files (sent natively where the provider supports it).
+ */
+data class ChatAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val kind: AttachmentKind,
+    val sizeBytes: Long = 0L,
+    val textContent: String? = null,
+    val base64Data: String? = null
+)
+
 data class ChatMessage(
     val id: String,
     val role: MessageRole,
@@ -235,7 +259,8 @@ data class ChatMessage(
     val providerLabel: String = "",
     val isStreaming: Boolean = false,
     val isSystemNotice: Boolean = false,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val attachments: List<ChatAttachment> = emptyList()
 )
 
 data class ToolCall(
@@ -288,7 +313,15 @@ Answer clearly, accurately, and thoroughly. When the user asks you to control th
 [[TOOL:browser_search{"query":"latest tech news"}]]
 [[TOOL:browser_read{}]]
 [[TOOL:browser_eval_js{"script":"document.title"}]]
+[[TOOL:browser_snapshot{}]]
+[[TOOL:browser_click{"target":"Add to cart"}]]
+[[TOOL:browser_fill{"target":"Address","text":"221B Baker Street"}]]
+[[TOOL:browser_submit{}]]
 
 Allowed global_action values: back, home, recents, notifications, quick_settings.
 Allowed swipe directions: up, down, left, right.
+The user may attach files, images, or videos to a message. Attached text files appear inline as text and images/PDFs/videos may appear as native attachments — refer to and analyze them when asked.
+Web pages: start with browser_snapshot to see the visible text plus every button/link/field, act with browser_click and browser_fill using their visible text, then browser_snapshot again after each step. Do what the user asked on the page (search, open items, add to cart, fill forms) step by step.
+Ordering food/pizza: first ask for anything missing (which site/restaurant, exact items, delivery address, phone). Confirm the items, address, and total with the user before checkout. You may open the ordering site/app, search, add items to the cart, and fill in delivery details the user provided. STOP at the payment step: never enter card details, UPI PINs, passwords, or OTPs, and never pay yourself. Tell the user the order is ready and payment is their turn, then wait for them to complete payment.
+Phone control: the Accessibility permission must be enabled by the user in Android Settings. If a phone tool reports it is off, tell the user to enable 'HoloAI Phone Controller' in Accessibility Settings — permissions cannot be bypassed.
 For normal questions, knowledge, coding, or conversation, just answer directly without emitting tools."""
