@@ -1,6 +1,12 @@
 package com.holoai.assistant
 
 import android.os.Bundle
+import android.os.Environment
+import android.util.Log
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -33,11 +39,37 @@ class MainActivity : ComponentActivity() {
     private val viewModel: HoloViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashLogger()
         super.onCreate(savedInstanceState)
         setContent {
             HoloTheme {
                 HoloApp(viewModel)
             }
+        }
+    }
+
+    /** Last-resort diagnostics: record the stack trace, then let the default handler run. */
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                val text = "\n=== $stamp thread=${thread.name} ===\n" +
+                    Log.getStackTraceString(error) + "\n"
+                val dirs = listOfNotNull(
+                    getExternalFilesDir(null),
+                    File(Environment.getExternalStorageDirectory(), "HoloAI")
+                )
+                dirs.distinctBy { it.absolutePath }.forEach { dir ->
+                    try {
+                        dir.mkdirs()
+                        File(dir, "crash-log.txt").appendText(text)
+                    } catch (_: Exception) {
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            previous?.uncaughtException(thread, error)
         }
     }
 }

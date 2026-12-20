@@ -14,6 +14,8 @@ import com.holoai.assistant.ai.ToolParser
 import com.holoai.assistant.browser.BrowserController
 import com.holoai.assistant.data.SettingsStore
 import com.holoai.assistant.phone.PhoneBridge
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -120,7 +122,20 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
         )
         _messages.value = _messages.value + userMsg
 
-        viewModelScope.launch {
+        viewModelScope.launch(
+            CoroutineExceptionHandler { _, error ->
+                if (error !is CancellationException) {
+                    _orbState.value = HoloOrbState.IDLE
+                    _messages.value = _messages.value + ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = MessageRole.ASSISTANT,
+                        content = "Error: ${error.message ?: error.javaClass.simpleName}",
+                        providerLabel = "System",
+                        isError = true
+                    )
+                }
+            }
+        ) {
             runAgentLoop()
         }
     }
@@ -134,12 +149,15 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun runAgentLoop() {
+        var currentAssistantId: String? = null
+        try {
         val cfg = _settings.value
         val maxRounds = 5
 
         for (round in 0 until maxRounds) {
             _orbState.value = HoloOrbState.THINKING
             val assistantId = UUID.randomUUID().toString()
+            currentAssistantId = assistantId
             val placeholder = ChatMessage(
                 id = assistantId,
                 role = MessageRole.ASSISTANT,
@@ -187,7 +205,15 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             _orbState.value = HoloOrbState.EXECUTING
-            val observations = tools.map { tool -> executeTool(tool) }
+            val observations = tools.map { tool ->
+                try {
+                    executeTool(tool)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Tool '${tool.name}' failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
             val obsText = observations.joinToString("\n\n")
             _messages.value = _messages.value + ChatMessage(
                 id = UUID.randomUUID().toString(),
@@ -196,8 +222,21 @@ class HoloViewModel(application: Application) : AndroidViewModel(application) {
                 providerLabel = "Device Tool"
             )
         }
-
-        _orbState.value = HoloOrbState.IDLE
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val id = currentAssistantId
+            if (id != null) {
+                updateMessageContent(
+                    id,
+                    "Error: ${e.message ?: e.javaClass.simpleName}",
+                    streaming = false,
+                    isError = true
+                )
+            }
+        } finally {
+            _orbState.value = HoloOrbState.IDLE
+        }
     }
 
     private fun updateMessageContent(

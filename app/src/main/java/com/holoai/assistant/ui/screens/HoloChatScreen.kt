@@ -53,6 +53,7 @@ import com.holoai.assistant.ai.HoloOrbState
 import com.holoai.assistant.ai.MessageRole
 import com.holoai.assistant.ui.holo.HoloOrbView
 import com.holoai.assistant.ui.theme.HoloColors
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun HoloChatScreen(
@@ -68,8 +69,15 @@ fun HoloChatScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+        val targetIndex = messages.lastIndex
+        if (targetIndex >= 0) {
+            try {
+                listState.animateScrollToItem(targetIndex)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Scroll target raced with a new message; the next update re-scrolls.
+            }
         }
     }
 

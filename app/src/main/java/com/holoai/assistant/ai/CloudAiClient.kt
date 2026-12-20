@@ -1,5 +1,6 @@
 package com.holoai.assistant.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -115,6 +116,8 @@ class CloudAiClient {
                 }
                 Result.success(fullText.toString())
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -172,6 +175,8 @@ class CloudAiClient {
                     Result.success(models)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

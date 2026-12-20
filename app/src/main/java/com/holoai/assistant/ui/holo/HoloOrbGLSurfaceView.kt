@@ -168,6 +168,14 @@ private class HoloOrbRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        try {
+            onDrawFrameInternal(gl)
+        } catch (e: Exception) {
+            // A rendering-thread exception must never take down the whole app.
+        }
+    }
+
+    private fun onDrawFrameInternal(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         GLES20.glUseProgram(program)
 
