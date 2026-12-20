@@ -110,14 +110,26 @@ object AttachmentReader {
                     textContent = text
                 )
             } else {
-                val bytes = readCapped(it, MAX_ATTACHMENT_BYTES, name)
+                // Large videos (screen recordings often exceed the inline limit) are
+                // not loaded into the message at all: readAll() adds a sampled frame
+                // sheet extracted directly from the file, which is what providers
+                // analyze. Other large binaries still hit the size cap below.
+                val bytes: ByteArray? = try {
+                    if (kind == AttachmentKind.VIDEO && knownSize > MAX_ATTACHMENT_BYTES) {
+                        null
+                    } else {
+                        readCapped(it, MAX_ATTACHMENT_BYTES, name)
+                    }
+                } catch (e: IllegalArgumentException) {
+                    if (kind == AttachmentKind.VIDEO) null else throw e
+                }
                 ChatAttachment(
                     id = UUID.randomUUID().toString(),
                     name = name,
                     mimeType = mime,
                     kind = kind,
-                    sizeBytes = if (knownSize > 0) knownSize else bytes.size.toLong(),
-                    base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    sizeBytes = if (knownSize > 0) knownSize else (bytes?.size?.toLong() ?: 0L),
+                    base64Data = bytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
                 )
             }
         }
@@ -129,9 +141,17 @@ object AttachmentReader {
             if (att.kind == AttachmentKind.VIDEO) {
                 // Also sample a contact sheet of frames so providers without video
                 // input (Claude, most OpenAI-compatible models) can still analyze
-                // gameplay videos. Gemini receives the video itself as well.
+                // gameplay videos. For videos over the inline size limit the frame
+                // sheet is the payload; smaller videos are also sent to Gemini itself.
                 val sheet = extractFramesSheet(context, uri, att.name)
-                if (sheet != null) listOf(att, sheet) else listOf(att)
+                when {
+                    sheet != null -> listOf(att, sheet)
+                    att.base64Data != null -> listOf(att)
+                    else -> throw IllegalArgumentException(
+                        "'${att.name}' is larger than ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB and HoloAI could not read frames from it. " +
+                            "Please trim the clip to a shorter gameplay moment and attach again."
+                    )
+                }
             } else {
                 listOf(att)
             }
